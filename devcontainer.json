@@ -1,0 +1,27 @@
+{
+  "name": "C/C++ and Python dev",
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "vscode",
+
+  // Lets gdb attach to processes inside the container
+  "capAdd": ["SYS_PTRACE"],
+  "securityOpt": ["seccomp=unconfined"],
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "ms-vscode.cmake-tools",
+        "ms-python.python",
+        "ms-python.debugpy",
+        "charliermarsh.ruff"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/opt/venv/bin/python"
+      }
+    }
+  },
+
+  // Install the project's Python packages, if it lists any
+  "postCreateCommand": "if [ -f requirements.txt ]; then pip install -r requirements.txt; fi"
+}
