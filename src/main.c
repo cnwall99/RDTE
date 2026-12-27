@@ -5,11 +5,13 @@
 int main(int argc, char** argv)
 {
     int a = argc; char* b = *argv;
-    int THE_CAT = openCat("RDTE SHMEM");
-    printf("SHMEM OPEN");
+    int THE_CAT = openCat();
+    printf("SHMEM OPEN\n");
     if(system("ls -lh /dev/shm") != 0)
         printf( "ls failed\n");
-    closeCat(THE_CAT);
-    printf("SHMEM CLOSED");
+    closeCat();
+    printf("SHMEM CLOSED\n");
+    if(system("ls -lh /dev/shm") != 0)
+    printf( "ls failed\n");
 
 }

@@ -2,5 +2,6 @@
 
 
 
-int openCat(char* name);
-int closeCat(int catDescriptor);
+int openCat();
+int closeCat();
+

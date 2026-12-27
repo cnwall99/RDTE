@@ -12,4 +12,6 @@ RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir pytest ruff debugpy \
     && chown -R vscode:vscode /opt/venv
 
+RUN chmod +x build.sh
+
 ENV PATH="/opt/venv/bin:${PATH}"
