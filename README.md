@@ -1,2 +1,2 @@
 # RDTE
-DTE for hobby rocket software simualations
+Rocket Desktop Test Environment for development of hobby rocket control software and simulation.
