@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>@TITLE@</title>
+<style>
+:root{--bg:#0d1117;--panel:#141a22ee;--line:#2b3440;--ink:#eef2f6;--dim:#9aa7b5;--s0:#338ced;--s1:#e76624;--warn:#fab219;--bad:#e5484d;color-scheme:dark}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.35 system-ui,sans-serif;display:grid;overflow:hidden;
+ grid-template:minmax(0,1fr) auto auto/250px minmax(0,1fr) 290px;grid-template-areas:"own scene ctl" "charts charts charts" "bar bar bar"}
+section,footer,#charts{background:var(--panel);padding:12px 14px}
+#own{grid-area:own;border-right:1px solid var(--line);overflow:auto}#ctl{grid-area:ctl;border-left:1px solid var(--line);overflow:auto}
+#scene{grid-area:scene;position:relative;min-height:0;min-width:0}#gl{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none}
+h1{font-size:15px;margin:0}h2{font-size:12px;color:var(--dim);font-weight:600;margin:14px 0 4px}
+#phase{font-size:20px;font-weight:650;margin:8px 0 6px}.sub{color:var(--dim)}
+.row{display:flex;justify-content:space-between;gap:8px;padding:2px 0}.row span{color:var(--dim)}
+b{font-weight:600;font-variant-numeric:tabular-nums}.big b{font-size:19px}
+.meter{height:6px;border-radius:3px;background:#ffffff1c;margin:2px 0 4px}.meter i{display:block;height:100%;border-radius:3px;background:var(--s0)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{text-align:right;padding:2px 0;font-weight:600}
+th{color:var(--dim);font-weight:400}td:first-child,th:first-child{text-align:left;color:var(--dim);font-weight:400}
+.dials{display:flex;gap:10px}.dials figure{margin:0;flex:1}.dials canvas{width:100%;aspect-ratio:1;display:block}figcaption{color:var(--dim);font-size:11px;line-height:1.3}
+.key{display:inline-block;width:12px;height:2px;vertical-align:middle;margin:0 4px 0 0}.dot{height:8px;width:8px;border-radius:50%}.ring{height:9px;width:9px;border:2px solid var(--s0);border-radius:50%}
+#status{padding:6px 8px;border-radius:4px;background:#ffffff12;margin:8px 0}#status.warn{box-shadow:inset 3px 0 var(--warn)}#status.bad{box-shadow:inset 3px 0 var(--bad)}
+#charts{grid-area:charts;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;border-top:1px solid var(--line);padding:8px 14px}
+#charts canvas{width:100%;height:92px;display:block;cursor:pointer;touch-action:none}.legend{display:flex;gap:12px;color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden}
+footer{grid-area:bar;display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:8px 14px}
+button,select{font:inherit;color:var(--ink);background:#26303c;border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}
+button[aria-pressed=true]{background:#1d5fa8;border-color:#338ced}#play{min-width:70px}#seek{flex:1;min-width:80px}
+:focus-visible{outline:2px solid var(--s0);outline-offset:1px}
+#views{position:absolute;top:10px;left:10px;display:flex;gap:6px;flex-wrap:wrap}#note{position:absolute;left:12px;bottom:8px;right:12px;color:#d5dde6;font-size:12px;text-shadow:0 1px 3px #000;pointer-events:none}
+@media(max-width:900px){body{overflow:auto;height:auto;grid-template:none;display:block}#scene{height:60vh}#charts{grid-template-columns:1fr}footer{position:sticky;bottom:0;flex-wrap:wrap;background:#141a22}}
+</style>
+<section id="own" aria-label="Vehicle data">
+  <h1 id="name"></h1><div class="sub" id="who"></div>
+  <div id="phase"></div>
+  <div id="tele"></div>
+</section>
+<main id="scene"><canvas id="gl" aria-label="3D view of the rocket"></canvas>
+  <div id="views"></div><div id="note"></div></main>
+<section id="ctl" aria-label="Controller">
+  <h1>Controller</h1>
+  <div id="status"></div>
+  <div class="dials">
+    <figure><canvas id="lean"></canvas><figcaption><i class="key dot" style="background:var(--ink)"></i>true lean, from above<br><i class="key" style="background:var(--s1)"></i>gimbal's push on the nose</figcaption></figure>
+    <figure><canvas id="gimbal"></canvas><figcaption><i class="key ring"></i>commanded<br><i class="key dot" style="background:var(--s1)"></i>actual gimbal angle</figcaption></figure>
+  </div>
+  <h2>Commands (gimbal in degrees)</h2>
+  <table><thead><tr><th></th><th>commanded</th><th>actual</th></tr></thead><tbody id="cmd"></tbody></table>
+  <h2>What it senses</h2>
+  <table><thead><tr><th></th><th>sensor</th><th>truth</th></tr></thead><tbody id="sense"></tbody></table>
+  <h2>Its debug outputs</h2>
+  <table><tbody id="debug"></tbody></table>
+</section>
+<div id="charts"></div>
+<footer><button id="play"></button><button id="restart">Restart</button>
+  <label class="sub">Speed <select id="rate"><option value=".1">0.1x<option value=".25">0.25x<option value=".5">0.5x<option value="1" selected>1x<option value="2">2x</select></label>
+  <input id="seek" type="range" min="0" step="0.01" aria-label="Time"><b id="clock"></b></footer>
+<script>
+"use strict";
+const DATA=@DATA@, L=DATA.log, T=L.time_s, N=T.length, END=T[N-1], RAD=Math.PI/180;
+const $=id=>document.getElementById(id), css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C={ink:css("--ink"),dim:css("--dim"),line:css("--line"),s0:css("--s0"),s1:css("--s1"),warn:css("--warn")};
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+
+/* ---------- the flight, at any time ---------- */
+let time=0, playing=true, rate=1, row=0, frac=0;
+function locate(t){ let a=0,b=N-1; while(b-a>1){const m=(a+b)>>1; if(T[m]<=t)a=m; else b=m} row=a; frac=clamp((t-T[a])/(T[b]-T[a]||1),0,1) }
+const now=n=>L[n][row]+(L[n][row+1]-L[n][row])*frac;     /* smooth */
+const held=n=>L[n][frac>=1?row+1:row];                   /* as the controller left it */
+const firstRow=f=>{for(let i=0;i<N;i++)if(f(i))return i;return -1};
+const iIgnite=firstRow(i=>L.thrust_n[i]>0), iRail=firstRow(i=>!L.on_rail[i]);
+const iBurnout=iIgnite<0?-1:firstRow(i=>i>iIgnite&&!(L.thrust_n[i]>0));
+const HOPS=(L.stop?.[0]??0)>0;                           /* a vehicle that lands and flies again */
+const STOPS=[];if(HOPS)for(let i=0;i<N;i++)STOPS[L.stop[i]-1]=[L.stop_x_m[i],L.stop_y_m[i]];
+const EVENTS=HOPS?L.stop.flatMap((n,i)=>i&&n!==L.stop[i-1]?[{name:"landed "+(n-1),t:T[i]}]:[]):[["ignition",iIgnite],["leaves rail",iRail],["burnout",iBurnout]].filter(e=>e[1]>=0).map(([name,i])=>({name,t:T[i]}));
+
+/* ---------- small math; matrices are column-major ---------- */
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit=a=>{const n=Math.hypot(...a)||1;return a.map(v=>v/n)};
+const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)for(let k=0;k<4;k++)o[c*4+r]+=a[k*4+r]*b[c*4+k];return o};
+const frame=(x,y,z,p)=>new Float32Array([...x,0,...y,0,...z,0,...p,1]);
+const IDENTITY=frame([1,0,0],[0,1,0],[0,0,1],[0,0,0]);
+function perspective(fov,aspect,near,far){const f=1/Math.tan(fov/2);return new Float32Array([f/aspect,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0])}
+function lookAt(eye,at){const z=unit(sub(eye,at)),x=unit(cross([0,0,1],z)),y=cross(z,x);
+  return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1])}
+function attitude(){ let q=["quat_w","quat_x","quat_y","quat_z"].map(now); const n=Math.hypot(...q)||1; const [w,x,y,z]=q.map(v=>v/n);
+  return [[1-2*(y*y+z*z),2*(x*y+w*z),2*(x*z-w*y)],[2*(x*y-w*z),1-2*(x*x+z*z),2*(y*z+w*x)],[2*(x*z+w*y),2*(y*z-w*x),1-2*(x*x+y*y)]] }   /* body x, y, z in the world */
+const turn=(A,v)=>[0,1,2].map(i=>A[0][i]*v[0]+A[1][i]*v[1]+A[2][i]*v[2]);
+/* thrust direction for gimbal angles, as in physics.c: positive pitch pushes along -z, positive yaw along +y */
+const thrustDir=(p,y)=>[Math.cos(p)*Math.cos(y),Math.cos(p)*Math.sin(y),-Math.sin(p)];
+
+/* ---------- the rocket: body axes, meters from the center of mass, nose +x ---------- */
+/* Looks like Starship, sized so that nose, center of mass and gimbal pivot sit where
+   rocket.c puts them (0, 0.42 and 0.75 m from the nose). Looks only: the flaps do nothing. */
+const NOSE=.42, TAIL=-.35, PIVOT=-.33, RADIUS=.072, STEEL=0, PAINT=1;
+const HULL=[.80,.82,.85], DARK=[.035,.037,.042], BELL=[.36,.33,.31];
+function builder(){const v=[];const tri=(a,b,c,na,nb,nc,col,mat)=>{for(const [p,n] of [[a,na],[b,nb],[c,nc]])v.push(...p,...n,...col,mat)};
+  return {v,tri,
+    /* surface of revolution about x through [x, radius] points */
+    lathe(profile,col,mat,cy=0,cz=0,seg=48){const at=(k,s)=>{const [x,r]=profile[k],a=s/seg*2*Math.PI;return[x,cy+r*Math.cos(a),cz+r*Math.sin(a)]};
+      const slope=profile.map((p,k)=>{const a=profile[Math.max(k-1,0)],b=profile[Math.min(k+1,profile.length-1)];return unit([a[1]-b[1],b[0]-a[0],0])});
+      const sign=profile[0][0]<profile[profile.length-1][0]?1:-1;
+      const nor=(k,s)=>{const a=s/seg*2*Math.PI,[x,r]=slope[k];return[x*sign,r*sign*Math.cos(a),r*sign*Math.sin(a)]};
+      for(let k=0;k+1<profile.length;k++)for(let s=0;s<seg;s++){
+        tri(at(k,s),at(k+1,s),at(k+1,s+1),nor(k,s),nor(k+1,s),nor(k+1,s+1),col,mat);tri(at(k,s),at(k+1,s+1),at(k,s+1),nor(k,s),nor(k+1,s+1),nor(k,s+1),col,mat)}},
+    /* flat plate: an outline in x and y, thickness along z; the +z face is heat shield */
+    plate(points,z,h,lee,wind){const top=points.map(p=>[p[0],p[1],z+h]),bot=points.map(p=>[p[0],p[1],z-h]),n=points.length;
+      for(let i=1;i+1<n;i++){tri(top[0],top[i],top[i+1],[0,0,1],[0,0,1],[0,0,1],wind,PAINT);tri(bot[0],bot[i],bot[i+1],[0,0,-1],[0,0,-1],[0,0,-1],lee,PAINT)}
+      for(let i=0;i<n;i++){const j=(i+1)%n,m=unit([points[j][1]-points[i][1],points[i][0]-points[j][0],0]);
+        tri(top[i],bot[i],bot[j],m,m,m,wind,PAINT);tri(top[i],bot[j],top[j],m,m,m,wind,PAINT)}},
+    box(c,h,col){for(let a=0;a<3;a++)for(const s of [-1,1]){const n=[0,0,0];n[a]=s;const b=(a+1)%3,d=(a+2)%3;
+      const q=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j])=>{const p=[...c];p[a]+=s*h[a];p[b]+=i*h[b];p[d]+=j*h[d];return p});
+      tri(q[0],q[1],q[2],n,n,n,col,PAINT);tri(q[0],q[2],q[3],n,n,n,col,PAINT)}}}}
+const bell=(x,len,r)=>[0,.1,.25,.45,.7,1].map(u=>[x-len*u,r*(.32+.68*Math.pow(u,.6))]);
+const ship=builder(), center=builder(), ground=builder(), plume=builder();
+const outer=builder(), big=builder(), bigPlume=builder();      /* fixed engines; the one-engine look */
+{ const nose=[];for(let k=0;k<=18;k++){const u=k/18;nose.push([NOSE-.25+.25*u,Math.max(RADIUS*Math.pow(1-Math.pow(u,2.05),.72),1e-4)])}
+  ship.lathe([[TAIL,RADIUS],[NOSE-.25,RADIUS]],HULL,STEEL); ship.lathe(nose,HULL,STEEL);
+  ship.lathe([[TAIL+.012,RADIUS*.97],[TAIL+.013,.001]],DARK,PAINT);                 /* engine bay */
+  for(const s of [-1,1]){
+    ship.plate([[-.345,s*.062],[-.345,s*.142],[-.30,s*.150],[-.215,s*.128],[-.13,s*.066]],.012,.0045,HULL,DARK);   /* aft flaps */
+    ship.plate([[.215,s*.060],[.222,s*.112],[.262,s*.108],[.325,s*.040]],.010,.0035,HULL,DARK);                    /* forward flaps */
+  }
+  for(let k=0;k<3;k++){const a=(k*120+90)*RAD;
+    outer.lathe(bell(-.335,.055,.024),BELL,PAINT,.045*Math.cos(a),.045*Math.sin(a),24);                             /* fixed engines */
+    const b=(k*120+30)*RAD;
+    center.lathe(bell(0,.055,.0135),[.62,.40,.24],PAINT,.018*Math.cos(b),.018*Math.sin(b),24);                      /* the gimballed ones */
+    plume.lathe([[-.05,.012],[-.075,.016],[-.13,.013],[-.24,.0005]],[1,1,1],PAINT,.018*Math.cos(b),.018*Math.sin(b),18); }
+}
+/* one large engine on the same pivot: a bell with cooling bands, and its plume */
+{ const LEN=.10, R=.052, wall=u=>R*(.26+.74*Math.pow(u,.6));
+  big.lathe([...Array(15)].map((_,i)=>[-LEN*i/14,wall(i/14)]),[.62,.40,.24],PAINT);
+  for(const u of [.3,.5,.7,.97]){const r=wall(u),x=-LEN*u;big.lathe([[x+.003,r],[x+.002,r+.003],[x-.002,r+.003],[x-.003,r]],[.30,.27,.26],PAINT)}
+  bigPlume.lathe([...Array(13)].map((_,i)=>{const u=i/12;return[-.055-.185*u,Math.max(.046*Math.pow(1-u*u,.8),.0005)]}),[1,1,1],PAINT); }
+/* world: pad and launch rail. The center of mass starts at z = 0. */
+const GROUND=-.47;
+if(!HOPS)ground.box([0,0,GROUND+.015],[.25,.25,.015],[.32,.34,.36]);
+ground.box([0,0,GROUND-.5],[900,900,.5],[.115,.150,.135]);
+/* landing legs and pads, only for a vehicle that hops. Feet as in hopper(), rocket.c */
+const legs=builder(), pads=builder();
+if(HOPS){for(let k=0;k<4;k++){const a=(k+.5)*Math.PI/2,c=Math.cos(a),s=Math.sin(a);
+    const top=[-.27,c*.068,s*.068],foot=[-.462,c*.16,s*.16],dir=unit(sub(foot,top)),u=unit(cross(dir,[1,0,0])),w=cross(dir,u);
+    const ring=(p,r)=>[...Array(8)].map((_,i)=>{const b=i/8*2*Math.PI,n=[0,1,2].map(j=>u[j]*Math.cos(b)+w[j]*Math.sin(b));return[n.map((v,j)=>p[j]+v*r),n]});
+    const A=ring(top,.007),B=ring(foot,.005);
+    for(let i=0;i<8;i++){const j=(i+1)%8;legs.tri(A[i][0],B[i][0],B[j][0],A[i][1],B[i][1],B[j][1],[.55,.57,.60],PAINT);legs.tri(A[i][0],B[j][0],A[j][0],A[i][1],B[j][1],A[j][1],[.55,.57,.60],PAINT)}
+    legs.lathe([[-.460,.024],[-.470,.024],[-.4701,.0005]],[.25,.26,.28],PAINT,c*.16,s*.16,16)}
+  for(const [x,y] of STOPS)for(let i=0;i<48;i++){const a=i/48*2*Math.PI,b=(i+1)/48*2*Math.PI,up=[0,0,1];
+    for(const [r0,r1,col] of [[0,.42,[.30,.32,.35]],[.42,.5,[.95,.62,.15]]]){const q=[[r0,a],[r1,a],[r1,b],[r0,b]].map(([r,t])=>[x+r*Math.cos(t),y+r*Math.sin(t),GROUND+.004]);
+      pads.tri(q[0],q[1],q[2],up,up,up,col,PAINT);pads.tri(q[0],q[2],q[3],up,up,up,col,PAINT)}}}
+/* the rail stands beside the rocket and leans with it */
+const rail=builder(); rail.box([.18,0,RADIUS+.014],[.65,.008,.008],[.70,.30,.12]);
+
+/* ---------- WebGL ---------- */
+const canvas=$("gl"), gl=canvas.getContext("webgl",{antialias:true});
+if(!gl) $("note").textContent="This browser has no WebGL, so there is no 3D view. The data panels still work.";
+const VS=`attribute vec3 p,n;attribute vec3 c;attribute float m;uniform mat4 vp,model;varying vec3 N,W,B,K;varying float M;
+void main(){vec4 w=model*vec4(p,1.);W=w.xyz;N=mat3(model)*n;B=p;K=c;M=m;gl_Position=vp*w;}`;
+const FS=`precision highp float;varying vec3 N,W,B,K;varying float M;uniform vec3 eye;uniform vec4 glow;uniform float isGround;
+vec3 sky(float h){return mix(vec3(.60,.71,.82),vec3(.13,.29,.52),smoothstep(0.,.75,h));}
+void main(){
+ if(glow.a>0.){float u=clamp((-B.x-.05)/.19,0.,1.);gl_FragColor=vec4(mix(vec3(1.,.74,.42),vec3(1.,.34,.08),u)*glow.a*(1.-u)*.42,1.);return;}
+ vec3 V=normalize(eye-W),n=normalize(N);if(dot(n,V)<0.)n=-n;vec3 S=normalize(vec3(.45,-.65,.62));
+ float d=max(dot(n,S),0.),f=length(eye-W);vec3 R=reflect(-V,n),col;
+ float spec=pow(max(dot(R,S),0.),40.);
+ if(isGround>.5){vec2 g=abs(fract(W.xy/5.+.5)-.5)*5.;float w=.012+f*.0011;float l=B.z>-.469?0.:1.-smoothstep(w,w*2.,min(g.x,g.y));   /* not on the pad */
+  
+   col=K*(.55+.65*d)+vec3(.13,.16,.17)*l*exp(-f*.012);col=mix(col,sky(0.),1.-exp(-f*.0035));gl_FragColor=vec4(col,1.);return;}
+ if(M<.5&&B.z>.012){ /* heat shield side: black hexagonal tiles */
+   vec2 q=vec2(B.x,atan(B.y,B.z)*.072)/.013;vec2 s=vec2(1.,1.732);vec2 a=mod(q,s)-s*.5,b=mod(q-s*.5,s)-s*.5;vec2 h=abs(dot(a,a)<dot(b,b)?a:b);
+   float e=max(dot(h,vec2(.5,.866)),h.x);col=vec3(.045,.047,.052)*(1.-.55*smoothstep(.44,.49,e))*(1.1+1.6*d)+spec*.12;
+ }else if(M<.5){ /* stainless steel: mostly a reflection of sky and ground, with weld seams */
+   vec3 env=R.z>0.?sky(R.z):mix(vec3(.60,.71,.82),vec3(.17,.20,.19),smoothstep(0.,.25,-R.z));
+   float seam=1.-.16*(1.-smoothstep(.0006,.0014,abs(fract(B.x/.032)-.5)*.032));
+   float ring=.96+.04*sin(floor(B.x/.032+.5)*12.9);
+   col=(env*.62*K+K*(.16+.42*d))*seam*ring+spec*.75;
+ }else col=K*(.42+.85*d)+spec*.18;
+ gl_FragColor=vec4(col,1.);}`;
+const LVS=`attribute vec3 p;attribute vec4 c;uniform mat4 vp;varying vec4 K;void main(){K=c;gl_Position=vp*vec4(p,1.);}`;
+const LFS=`precision mediump float;varying vec4 K;void main(){gl_FragColor=K;}`;
+let solid, lines, meshes, lineBuffer, streak;
+function program(vs,fs){const g=gl.createProgram();for(const [k,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const h=gl.createShader(k);gl.shaderSource(h,s);gl.compileShader(h);
+    if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(g,h)}
+  gl.linkProgram(g);if(!gl.getProgramParameter(g,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(g));
+  return new Proxy({g},{get:(o,k)=>k==="g"?g:(o[k]??=(/^(vp|model|eye|glow|isGround)$/.test(k)?gl.getUniformLocation(g,k):gl.getAttribLocation(g,k)))})}
+if(gl){
+  solid=program(VS,FS);lines=program(LVS,LFS);lineBuffer=gl.createBuffer();
+  meshes=Object.fromEntries(Object.entries({ship,center,ground,rail,plume,legs,pads,outer,big,bigPlume}).map(([k,b])=>{const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(b.v),gl.STATIC_DRAW);return[k,{buf,n:b.v.length/10}]}));
+  gl.enable(gl.DEPTH_TEST);
+}
+function drawMesh(m,model,glow=0,isGround=0){gl.bindBuffer(gl.ARRAY_BUFFER,m.buf);
+  for(const [a,size,off] of [["p",3,0],["n",3,12],["c",3,24],["m",1,36]])if(solid[a]>=0){gl.enableVertexAttribArray(solid[a]);gl.vertexAttribPointer(solid[a],size,gl.FLOAT,false,40,off)}
+  gl.uniformMatrix4fv(solid.model,false,model);gl.uniform4f(solid.glow,0,0,0,glow);gl.uniform1f(solid.isGround,isGround);gl.drawArrays(gl.TRIANGLES,0,m.n)}
+
+/* air: streaks carried by the logged wind, so their motion is the true airflow */
+const drift=[[0,0]];for(let i=1;i<N;i++){const h=T[i]-T[i-1];drift.push([drift[i-1][0]+L.wind_x_mps[i]*h,drift[i-1][1]+L.wind_y_mps[i]*h])}
+const BOX=9, seeds=[...Array(150)].map((_,i)=>[1,2,3].map(k=>{const s=Math.sin(i*12.9898+k*78.233)*43758.5453;return(s-Math.floor(s))*BOX}));
+/* altitude hoops, on the flight path */
+const HOOP=10, hoops=[];for(let h=HOOP;h<L.altitude_m[N-1];h+=HOOP){const i=firstRow(k=>L.altitude_m[k]>=h);hoops.push([L.x_m[i],L.y_m[i],h])}
+
+const VIEWS={Chase:{az:-52,el:7,dist:2.3,at:0},Engines:{az:-52,el:-14,dist:.75,at:-.34},Pad:{pad:true}};
+if(HOPS){delete VIEWS.Pad;VIEWS.Course={course:true}}
+let view=HOPS?"Course":"Chase", cam={...VIEWS[view]}, exaggerate=false, oneEngine=false;
+try{oneEngine=localStorage.getItem("oneEngine")==="1"}catch{}      /* remembered between flights */
+function cameraAt(pos,X){
+  if(cam.course){const xs=STOPS.map(s=>s[0]).concat(0),ys=STOPS.map(s=>s[1]).concat(0),mid=[xs,ys].map(a=>(Math.max(...a)+Math.min(...a))/2);
+    const wide=Math.max(6,Math.hypot(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys))+3),aspect=canvas.width/canvas.height;
+    const back=wide/2/Math.tan(20*RAD)/Math.max(aspect,.4);return{eye:[mid[0],mid[1]-back,3.2],at:[mid[0],mid[1],1.1],fov:40*RAD}}
+  if(cam.pad){const eye=[-7,-9,1.2+GROUND];return{eye,at:pos,fov:clamp(2*Math.atan(1.1/Math.hypot(...sub(pos,eye))),1.2*RAD,38*RAD)}}
+  const at=[0,1,2].map(i=>pos[i]+X[i]*cam.at),a=cam.az*RAD,e=cam.el*RAD;
+  const eye=[at[0]+cam.dist*Math.cos(e)*Math.cos(a),at[1]+cam.dist*Math.cos(e)*Math.sin(a),at[2]+cam.dist*Math.sin(e)];
+  eye[2]=Math.max(eye[2],GROUND+.05);return{eye,at,fov:34*RAD}}
+
+function drawScene(){
+  if(!gl)return;
+  const dpr=Math.min(devicePixelRatio||1,2),w=Math.round(canvas.clientWidth*dpr),h=Math.round(canvas.clientHeight*dpr);
+  if(!w||!h)return;if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+  gl.viewport(0,0,w,h);
+  const A=attitude(),pos=[now("x_m"),now("y_m"),now("altitude_m")],{eye,at,fov}=cameraAt(pos,A[0]);
+  const vp=mul(perspective(fov,w/h,cam.course||cam.pad?1:.03,2500),lookAt(eye,at)), high=clamp(eye[2]/500,0,1);
+  gl.clearColor(.60-.25*high,.71-.22*high,.82-.14*high,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(solid.g);gl.uniformMatrix4fv(solid.vp,false,vp);gl.uniform3fv(solid.eye,eye);
+  drawMesh(meshes.ground,IDENTITY,0,1);
+  const q=["quat_w","quat_x","quat_y","quat_z"].map(n=>L[n][0]),keep=[row,frac];row=0;frac=0;const A0=attitude();[row,frac]=keep;
+  if(HOPS)drawMesh(meshes.pads,IDENTITY);else drawMesh(meshes.rail,frame(...A0,[0,0,0]));
+  const body=frame(...A,pos);drawMesh(meshes.ship,body);if(HOPS)drawMesh(meshes.legs,body);
+  /* what the thrust really does: gimbal angle plus the crooked mount */
+  const k=exaggerate?5:1,p=(now("gimbal_pitch_deg")+now("misalign_pitch_deg"))*RAD*k,y=(now("gimbal_yaw_deg")+now("misalign_yaw_deg"))*RAD*k;
+  const swing=frame(thrustDir(p,y),[-Math.sin(y),Math.cos(y),0],[Math.sin(p)*Math.cos(y),Math.sin(p)*Math.sin(y),Math.cos(p)],[PIVOT,0,0]);
+  const engine=mul(body,swing);if(oneEngine)drawMesh(meshes.big,engine);else{drawMesh(meshes.center,engine);drawMesh(meshes.outer,body)}
+
+  const v=[],line=(a,b,c,ca=c)=>v.push(...a,...c,...b,...ca);
+  const stop=row+1;for(let i=0;i<stop;i+=2){const j=Math.min(i+2,row);if(j<=i)break;line([L.x_m[i],L.y_m[i],L.altitude_m[i]],[L.x_m[j],L.y_m[j],L.altitude_m[j]],[1,.62,.25,.8])}
+  for(const o of hoops)for(let s=0;s<40;s++){const a=s/40*2*Math.PI,b=(s+1)/40*2*Math.PI,c=[1,1,1,.5];line([o[0]+1.5*Math.cos(a),o[1]+1.5*Math.sin(a),o[2]],[o[0]+1.5*Math.cos(b),o[1]+1.5*Math.sin(b),o[2]],c)}
+  const wind=[now("wind_x_mps"),now("wind_y_mps")],moved=[0,1].map(i=>drift[row][i]+(drift[row+1][i]-drift[row][i])*frac);
+  if(Math.hypot(...wind)>.05||now("speed_mps")>.5)for(const s of seeds){
+    const p=[s[0]+moved[0],s[1]+moved[1],s[2]].map((x,i)=>{const d=x-pos[i];return pos[i]+d-BOX*Math.round(d/BOX)});
+    if(p[2]<GROUND+.05)continue;line(p,[p[0]-wind[0]*.06,p[1]-wind[1]*.06,p[2]],[1,1,1,.75],[1,1,1,0])}
+  gl.useProgram(lines.g);gl.uniformMatrix4fv(lines.vp,false,vp);gl.bindBuffer(gl.ARRAY_BUFFER,lineBuffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.DYNAMIC_DRAW);
+  for(let i=0;i<4;i++)gl.disableVertexAttribArray(i);
+  gl.enableVertexAttribArray(lines.p);gl.vertexAttribPointer(lines.p,3,gl.FLOAT,false,28,0);gl.enableVertexAttribArray(lines.c);gl.vertexAttribPointer(lines.c,4,gl.FLOAT,false,28,12);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);gl.drawArrays(gl.LINES,0,v.length/7);
+
+  const thrust=now("thrust_n");
+  if(thrust>0){gl.useProgram(solid.g);gl.blendFunc(gl.ONE,gl.ONE);
+    const size=(.55+.45*thrust/maxThrust)*(1+.05*Math.sin(time*190)+.04*Math.sin(time*311));
+    for(const [r,g] of [[1,1],[1.3,.35]])drawMesh(oneEngine?meshes.bigPlume:meshes.plume,mul(engine,new Float32Array([size*(r>1?1.25:1)*(oneEngine?1.8:1),0,0,0,0,r,0,0,0,0,r,0,0,0,0,1])),g)}
+  gl.disable(gl.BLEND);gl.depthMask(true)}
+const maxThrust=Math.max(...L.thrust_n,1e-9);
+
+/* ---------- number panels ---------- */
+const fix=(x,d=1)=>{const s=x.toFixed(d);return Number(s)===0?s.replace("-",""):s.replace("-","\u2212")};
+const cells=[];                                          /* [element, function giving its text] */
+function add(parent,tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;parent.append(e);return e}
+function tile(label,f,cls){const r=add($("tele"),"div",undefined,"row "+(cls||""));add(r,"span",label);cells.push([add(r,"b"),f])}
+function meter(f){const i=add(add($("tele"),"div",undefined,"meter"),"i");cells.push([i,f,"width"])}
+tile("Altitude",()=>fix(now("altitude_m"))+" m","big");tile("Tilt from vertical",()=>fix(now("tilt_deg"))+"\u00b0","big");
+tile("Speed",()=>fix(now("speed_mps"))+" m/s","big");
+add($("tele"),"h2","Motion");
+tile("Vertical speed",()=>fix(now("vertical_speed_mps"))+" m/s");tile("Airspeed",()=>fix(now("airspeed_mps"))+" m/s");
+tile("Angle of attack",()=>fix(now("angle_of_attack_deg"))+"\u00b0");tile("Load along the nose",()=>fix(held("accel_x_mps2")/9.80665,2)+" g");
+tile("Drift from pad",()=>fix(Math.hypot(now("x_m"),now("y_m")))+" m");
+if(HOPS){tile("Next stop x / y",()=>fix(held("stop_x_m"))+" / "+fix(held("stop_y_m"))+" m");tile("Distance to it",()=>fix(Math.hypot(now("x_m")-held("stop_x_m"),now("y_m")-held("stop_y_m")),2)+" m")}
+add($("tele"),"h2","Rotation");
+for(const a of ["roll","pitch","yaw"])tile(a[0].toUpperCase()+a.slice(1)+" rate",()=>fix(now(a+"_rate_dps"))+"\u00b0/s");
+add($("tele"),"h2","Motor and mass");
+tile("Thrust",()=>fix(now("thrust_n"))+" N");meter(()=>now("thrust_n")/maxThrust);
+const fuel=()=>now("propellant_kg")/(L.propellant_kg[0]||1);tile("Propellant left",()=>fix(fuel()*100,0)+" %");meter(fuel);
+tile("Mass",()=>fix(now("mass_kg")*1000,0)+" g");
+add($("tele"),"h2","Wind at the rocket");
+tile("Speed",()=>fix(Math.hypot(now("wind_x_mps"),now("wind_y_mps")))+" m/s");
+tile("x / y",()=>fix(now("wind_x_mps"))+" / "+fix(now("wind_y_mps"))+" m/s");
+function tableRow(body,label,...fs){const r=add($(body),"tr");add(r,"td",label);for(const f of fs)cells.push([add(r,"td"),f])}
+for(const a of ["pitch","yaw"])tableRow("cmd",a[0].toUpperCase()+a.slice(1),()=>fix(held(`cmd_${a}_deg`),2),()=>fix(now(`gimbal_${a}_deg`),2));
+if(HOPS){const r=add($("cmd"),"tr");add(r,"td","Throttle %");for(const f of [()=>fix(held("throttle_cmd")*100,0),()=>fix(now("throttle")*100,0)])cells.push([add(r,"td"),f]);}
+for(const a of ["roll","pitch","yaw"])tableRow("sense",`${a[0].toUpperCase()+a.slice(1)} rate \u00b0/s`,()=>fix(held(`gyro_${a}_dps`)),()=>fix(now(a+"_rate_dps")));
+tableRow("sense","Altitude m",()=>fix(held("baro_m")),()=>fix(now("altitude_m")));
+const used=[0,1,2,3].filter(i=>L["debug"+i].some(v=>v!==0));
+for(const i of used)tableRow("debug",`debug[${i}]`,()=>fix(held("debug"+i),3));
+if(!used.length)add(add($("debug"),"tr"),"td","none set");
+$("name").textContent=DATA.test;$("who").textContent="flown by: "+(DATA.controller||"unknown");
+
+function phase(){const last=time>=END;
+  if(HOPS){const n=held("stop"),of=STOPS.length;return held("on_ground")?(now("thrust_n")>0?"Lifting off or landing":time>T[0]+3&&n===of&&Math.hypot(now("x_m")-STOPS[of-1][0],now("y_m")-STOPS[of-1][1])<1&&time>lastFlight?"Landed at the last stop":"Standing on its legs"):`Flight ${n} of ${of}`}
+  if(iIgnite<0||time<T[iIgnite])return"On the pad";if(iRail<0||time<T[iRail])return"On the rail";
+  if(iBurnout<0||time<T[iBurnout])return"Powered flight";return last&&Math.abs(L.vertical_speed_mps[N-1])<1?"Apogee":"Coasting"}
+const lastFlight=HOPS?T[L.on_ground.lastIndexOf(0)]??0:0;
+const over=a=>Math.abs(held(`cmd_${a}_deg`))>now("gimbal_max_deg")+1e-6;
+function controllerStatus(ph){
+  const cheat=/cheat/i.test(DATA.controller)?" It CHEATS: it reads the true attitude.":"";
+  if(HOPS&&held("on_ground")&&!(now("thrust_n")>0))return["Engine off, waiting on the ground."+cheat,cheat?"bad":""];
+  if(ph==="On the pad")return["Waiting for ignition."+cheat,cheat?"bad":""];
+  if(!(now("thrust_n")>0))return["Motor is off, so the gimbal cannot steer."+cheat,""];
+  const o=["pitch","yaw"].filter(over);
+  if(o.length)return[`Asking for more ${o.join(" and ")} than the gimbal can give.`+cheat,"bad"];
+  const p=held("cmd_pitch_deg"),y=held("cmd_yaw_deg");
+  if(Math.hypot(p,y)<.05)return["Gimbal centered, nothing to correct."+cheat,cheat?"bad":""];
+  return[`Steering: ${fix(Math.hypot(p,y)/now("gimbal_max_deg")*100,0)} % of the gimbal's range.`+cheat,cheat?"bad":""]}
+
+/* ---------- dials ---------- */
+function start2d(c){const dpr=Math.min(devicePixelRatio||1,2),w=c.clientWidth,h=c.clientHeight;
+  if(c.width!==Math.round(w*dpr)||c.height!==Math.round(h*dpr)){c.width=Math.round(w*dpr);c.height=Math.round(h*dpr)}
+  const g=c.getContext("2d");g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);g.font="11px system-ui,sans-serif";g.lineWidth=1;return[g,w,h]}
+const circle=(g,x,y,r,fill,stroke,w=2)=>{g.beginPath();g.arc(x,y,r,0,7);if(fill){g.fillStyle=fill;g.fill()}if(stroke){g.strokeStyle=stroke;g.lineWidth=w;g.stroke()}};
+const seg=(g,a,b,c,d,col,w=1)=>{g.beginPath();g.moveTo(a,b);g.lineTo(c,d);g.strokeStyle=col;g.lineWidth=w;g.stroke()};
+function drawLean(){                                      /* seen from above: world x right, y up */
+  const [g,w,h]=start2d($("lean")),cx=w/2,cy=h/2,R=w/2-6,A=attitude(),X=A[0],tilt=now("tilt_deg"),full=[10,30,90,180].find(f=>tilt<=f)||180;
+  circle(g,cx,cy,R,null,C.line,1);circle(g,cx,cy,R/2,null,C.line,1);seg(g,cx-R,cy,cx+R,cy,C.line);seg(g,cx,cy-R,cx,cy+R,C.line);
+  g.fillStyle=C.dim;g.textAlign="right";g.fillText("+x",w-8,cy-4);g.textAlign="left";g.fillText("+y",cx+4,14);g.fillText(full+"\u00b0",cx+R*.72,cy+R*.86);
+  const s=Math.hypot(X[0],X[1])||1,px=cx+X[0]/s*tilt/full*R,py=cy-X[1]/s*tilt/full*R;
+  if(now("thrust_n")>0){                                  /* the nose goes opposite to the sideways force at the tail */
+    const f=thrustDir(now("gimbal_pitch_deg")*RAD,now("gimbal_yaw_deg")*RAD),push=turn(A,[0,-f[1],-f[2]]),k=R*.9/Math.sin(now("gimbal_max_deg")*RAD);
+    const dx=push[0]*k,dy=-push[1]*k,n=Math.hypot(dx,dy);
+    if(n>3){seg(g,px,py,px+dx,py+dy,C.s1,2.5);const a=Math.atan2(dy,dx);for(const t of [2.6,-2.6])seg(g,px+dx,py+dy,px+dx+7*Math.cos(a+t),py+dy+7*Math.sin(a+t),C.s1,2.5)}}
+  circle(g,px,py,5,C.ink,"#141a22")}
+function drawGimbal(){                                    /* pitch right, yaw up */
+  const [g,w,h]=start2d($("gimbal")),cx=w/2,cy=h/2,lim=now("gimbal_max_deg"),R=w/2-20,k=R/lim;
+  g.strokeStyle=C.dim;g.strokeRect(cx-R,cy-R,2*R,2*R);seg(g,cx-R,cy,cx+R,cy,C.line);seg(g,cx,cy-R,cx,cy+R,C.line);
+  g.fillStyle=C.dim;g.textAlign="center";g.fillText("+pitch",cx+R-19,cy+13);g.fillText("+yaw",cx+18,cy-R+12);g.textAlign="left";g.fillText(`limit \u00b1${+lim.toFixed(1)}\u00b0`,cx-R+3,cy+R-5);
+  const at=(p,y)=>[cx+clamp(p*k,-R-12,R+12),cy-clamp(y*k,-R-12,R+12)];
+  circle(g,...at(now("gimbal_pitch_deg"),now("gimbal_yaw_deg")),5,C.s1);
+  circle(g,...at(held("cmd_pitch_deg"),held("cmd_yaw_deg")),7,null,over("pitch")||over("yaw")?C.warn:C.s0,2)}
+
+/* ---------- strip charts ---------- */
+const lim=L.gimbal_max_deg[0];
+const CHARTS=[HOPS?{title:"Altitude",unit:" m",series:[["altitude_m","true altitude",C.s0]]}:{title:"Tilt",series:[["tilt_deg","true tilt",C.s0]]},
+  ...["pitch","yaw"].map(a=>({title:"Gimbal "+a,limit:lim,series:[[`cmd_${a}_deg`,"commanded",C.s0],[`gimbal_${a}_deg`,"actual",C.s1]]}))];
+let hover=null;
+for(const c of CHARTS){const box=add($("charts"),"div"),key=add(box,"div",undefined,"legend");add(key,"b",c.title);
+  c.values=c.series.map(s=>{const e=add(key,"span"),i=add(e,"i",undefined,"key");i.style.background=s[2];e.append(s[1]+" ");return add(e,"b")});
+  c.canvas=add(box,"canvas");c.canvas.setAttribute("role","img");c.canvas.setAttribute("aria-label",c.title+" over time"+(c.unit?", meters":", degrees"));
+  const all=c.series.flatMap(s=>L[s[0]]);let hi=Math.max(...all.map(Math.abs));
+  if(c.limit)hi=Math.min(Math.max(hi,c.limit*1.15),c.limit*1.6);c.hi=Math.max(hi,1)*1.05;c.lo=c.limit?-c.hi:0;
+  const seekTo=e=>{const b=c.canvas.getBoundingClientRect();return clamp((e.clientX-b.left-34)/(b.width-40),0,1)*END};
+  c.canvas.onpointermove=e=>{hover=seekTo(e);if(e.buttons)time=hover;dirty=true};c.canvas.onpointerdown=e=>{c.canvas.setPointerCapture(e.pointerId);time=seekTo(e);dirty=true};
+  c.canvas.onpointerleave=()=>{hover=null;dirty=true}}
+function drawChart(c){const [g,w,h]=start2d(c.canvas),x=t=>34+t/END*(w-40),y=v=>8+(c.hi-clamp(v,c.lo,c.hi))/(c.hi-c.lo)*(h-24);
+  g.fillStyle=C.dim;g.textAlign="right";
+  const step=[.5,1,2,5,10,20,50,100].find(s=>(c.hi-c.lo)/s<=4)||100,marks=c.limit?[-c.limit,0,c.limit]:[...Array(5)].map((_,i)=>i*step).filter(v=>v<=c.hi);
+  for(const m of marks){seg(g,34,y(m),w-6,y(m),C.line);g.fillText(fix(m,Number.isInteger(m)?0:1)+(c.unit||"\u00b0"),30,y(m)+4)}
+  if(c.limit)for(const m of [-1,1]){g.setLineDash([4,3]);seg(g,34,y(m*c.limit),w-6,y(m*c.limit),C.dim);g.setLineDash([])}
+  g.textAlign="center";for(const e of EVENTS){g.setLineDash([2,3]);seg(g,x(e.t),8,x(e.t),h-16,C.dim);g.setLineDash([])}
+  for(const e of EVENTS)if(e.name!=="leaves rail")g.fillText(e.name,x(e.t),h-4);
+  g.save();g.beginPath();g.rect(34,4,w-40,h-18);g.clip();
+  for(const [n,,col] of c.series){g.beginPath();for(let i=0;i<N;i++)g.lineTo(x(T[i]),y(L[n][i]));g.strokeStyle=col;g.lineWidth=n.startsWith("cmd")?2.5:1.5;g.lineJoin="round";g.stroke()}
+  g.restore();if(hover!==null)seg(g,x(hover),4,x(hover),h-16,C.dim);seg(g,x(time),4,x(time),h-16,C.ink,1.5);
+  const keep=[row,frac];if(hover!==null)locate(hover);c.series.forEach((s,i)=>c.values[i].textContent=fix(now(s[0]),2)+(c.unit||"\u00b0"));[row,frac]=keep}
+
+/* ---------- controls ---------- */
+let dirty=true;
+const setPlaying=p=>{if(p&&time>=END)time=0;playing=p;$("play").textContent=p?"Pause":"Play";dirty=true};
+$("play").onclick=()=>setPlaying(!playing);$("restart").onclick=()=>{time=0;setPlaying(true)};
+$("rate").onchange=e=>rate=+e.target.value;$("seek").max=END;$("seek").oninput=e=>{time=+e.target.value;dirty=true};
+function note(){if(gl)$("note").textContent=(exaggerate?"Engine swing drawn 5 times too large. ":"")+(cam.pad||cam.course?"":"Drag to orbit, scroll to zoom. ")+(HOPS?"Rings mark the landing spots. ":"Hoops every 10 m. ")+"Streaks show the wind."}
+for(const n in VIEWS){const b=add($("views"),"button",n);b.setAttribute("aria-pressed",n===view);b.onclick=()=>{view=n;cam={...VIEWS[n]};for(const o of $("views").querySelectorAll("[data-view]"))o.setAttribute("aria-pressed",o===b);note();dirty=true};b.dataset.view=n}
+{const b=add($("views"),"button","One big engine");b.setAttribute("aria-pressed",oneEngine);b.onclick=()=>{oneEngine=!oneEngine;try{localStorage.setItem("oneEngine",oneEngine?"1":"0")}catch{}b.setAttribute("aria-pressed",oneEngine);dirty=true}}
+{const b=add($("views"),"button","Exaggerate engine swing 5x");b.setAttribute("aria-pressed",false);b.onclick=()=>{exaggerate=!exaggerate;b.setAttribute("aria-pressed",exaggerate);note();dirty=true}}
+canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId);
+canvas.onpointermove=e=>{if(!e.buttons||cam.pad||cam.course)return;cam.az-=e.movementX*.4;cam.el=clamp(cam.el+e.movementY*.3,-80,85);dirty=true};
+canvas.addEventListener("wheel",e=>{e.preventDefault();if(cam.pad||cam.course)return;cam.dist=clamp(cam.dist*Math.exp(e.deltaY*.001),.35,60);dirty=true},{passive:false});
+addEventListener("keydown",e=>{if(/^(SELECT|INPUT|BUTTON)$/.test(e.target.tagName)&&e.key!=="ArrowLeft"&&e.key!=="ArrowRight"||e.target.tagName==="SELECT"||e.target.tagName==="INPUT")return;
+  if(e.key===" "){e.preventDefault();setPlaying(!playing)}else if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();time=clamp(time+(e.key==="ArrowLeft"?-1:1)*(e.shiftKey?.5:.05),0,END);setPlaying(false)}});
+addEventListener("resize",()=>dirty=true);
+
+function update(){
+  locate(time);const ph=phase(),[text,cls]=controllerStatus(ph);
+  $("phase").textContent=ph;$("status").textContent=text;$("status").className=cls;
+  for(const [e,f,how] of cells)if(how)e.style.width=clamp(f(),0,1)*100+"%";else e.textContent=f();
+  $("seek").value=time;$("clock").textContent=`${time.toFixed(2)} / ${END.toFixed(2)} s`;
+  drawScene();drawLean();drawGimbal();CHARTS.forEach(drawChart)}
+let last=null;
+function tick(ms){if(playing&&last!==null){time=Math.min(time+(ms-last)/1000*rate,END);dirty=true;if(time>=END)setPlaying(false)}last=ms;
+  if(dirty){dirty=false;update()}requestAnimationFrame(tick)}
+setPlaying(true);note();requestAnimationFrame(tick);
+</script></html>

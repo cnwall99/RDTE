@@ -1,174 +1,150 @@
-/*
- * sim_main.c - runs thrust vectoring test cases
- *
- * Build:  gcc -std=c11 -Wall -Wextra -g sim_main.c physics.c ShMem.c -o sim -lm -lrt
- * Run:    ./sim        (all test cases)
- *         ./sim 3      (only test case 3)
- *
- * TO ADD YOUR OWN TEST CASE: copy one entry in the `tests` table below,
- * change the numbers, and rebuild. Nothing else needs to change.
- */
+/* sim_main.c - the command line. Nothing to edit here to add a test or a
+ * controller: see tests.c and controllers/my_controller.c. */
 #include <stdio.h>
 #include <stdlib.h>
-#include "physics.h"
+#include <string.h>
+#include "ShMem.h"
+#include "harness.h"
 
-#define DEG_TO_RAD 0.017453292519943295
-#define RAD_TO_DEG 57.29577951308232
-
-/* ------------------------------------------------------------------
- * 1. THE ROCKET (shared by every test case)
- *    These are PLACEHOLDERS. Replace them with your own measurements.
- * ------------------------------------------------------------------ */
-
-/* Motor thrust curve: { seconds after ignition, newtons } */
-static const ThrustPoint motor[] = {
-    {0.00, 0}, {0.10, 25}, {0.30, 15}, {3.20, 14}, {3.45, 0}
-};
-
-static const PhysicsConfig rocket = {
-    .curve = motor,
-    .curve_len = sizeof motor / sizeof motor[0],
-
-    /* mass in kg */
-    .dry_mass = 0.60,              /* rocket without propellant */
-    .propellant_mass = 0.06,
-
-    /* distances in meters, measured from the nose tip */
-    .com_full = 0.42,              /* center of mass before burn */
-    .com_empty = 0.40,             /* center of mass after burn */
-    .gimbal_position = 0.75,       /* gimbal pivot */
-    .rail_length = 1.0,            /* launch rail */
-
-    /* moments of inertia in kg*m^2 ("trans" = pitch and yaw) */
-    .inertia_roll_full = 0.0008,  .inertia_roll_empty = 0.0007,
-    .inertia_trans_full = 0.045,  .inertia_trans_empty = 0.040,
-
-    /* sensor errors and sample periods (seconds) */
-    .accel_noise = 0.05,  .accel_bias = 0.02,
-    .gyro_noise = 0.002,  .gyro_bias = 0.001,
-    .baro_noise = 0.3,
-    .imu_period = 0.005,  .baro_period = 0.02,
-
-    /* a test passes if tilt stays below this while the motor burns */
-    .max_tilt_to_pass = 10 * DEG_TO_RAD,
-};
-
-/* ------------------------------------------------------------------
- * 2. THE TEST CASES
- * ------------------------------------------------------------------ */
-typedef struct {
-    const char* name;
-    const char* purpose;        /* what question the test answers */
-    double misalign_pitch_deg;  /* crooked motor mount, pitch direction */
-    double misalign_yaw_deg;    /* crooked motor mount, yaw direction */
-    double wind_x;              /* steady wind in m/s (the direction it blows toward) */
-    double wind_y;
-    double servo_lag;           /* gimbal response time in seconds */
-    bool   controller_on;       /* false = gimbal stays centered */
-} TestCase;
-
-static const TestCase tests[] = {
-    /* name              purpose                                   pitch yaw  wx  wy  lag   control */
-    { "Calm baseline",   "Perfect rocket, no wind: should go straight up",
-                                                                   0.0,  0.0, 0,  0,  0.02, false },
-    { "Crooked motor",   "How bad is a 0.5 deg error with no control?",
-                                                                   0.5,  0.0, 0,  0,  0.02, false },
-    { "Crooked + ctrl",  "Can the controller fix that error?",
-                                                                   0.5,  0.0, 0,  0,  0.02, true  },
-    { "Wind + crooked",  "Does it still cope in a 3 m/s wind?",
-                                                                   0.5,  0.0, 3,  0,  0.02, true  },
-    { "Slow servo",      "What if the gimbal reacts 5x slower?",
-                                                                   0.5,  0.5, 3,  0,  0.10, true  },
-};
-#define NUM_TESTS ((int)(sizeof tests / sizeof tests[0]))
-
-/* ------------------------------------------------------------------
- * 3. A SIMPLE EXAMPLE CONTROLLER (PD)
- *    This stands in for the real control software. It reads the TRUE
- *    orientation, which real flight software can't do: that must
- *    estimate orientation from the imu_ variables instead.
- * ------------------------------------------------------------------ */
-static void example_controller(const SimVars* v)
+static void usage(FILE* f)
 {
-    const double KP = 0.6;    /* how hard to push against tilt */
-    const double KD = 0.15;   /* how hard to resist rotation (damping) */
-
-    double w = *v->quat_w, x = *v->quat_x, y = *v->quat_y, z = *v->quat_z;
-
-    /* "Up" as seen from the rocket. Both are 0 when the nose is vertical. */
-    double up_y = 2 * (y*z + w*x);
-    double up_z = 1 - 2 * (x*x + y*y);
-
-    *v->gimbal_cmd_pitch =  KP * up_z + KD * *v->rate_pitch;
-    *v->gimbal_cmd_yaw   = -KP * up_y + KD * *v->rate_yaw;
+    fprintf(f,
+        "usage: ./build/sim [options] [test ...]      no test names = run them all\n"
+        "  test                 a name, part of a name, or a number from --list\n"
+        "  -l, --list           show the tests and controllers\n"
+        "  -c, --controller C   controller to fly (default: reference)\n"
+        "      --log            write a CSV per test to build/logs/\n"
+        "      --seed N         random seed; repeats one Monte Carlo flight\n"
+        "  -h, --help\n"
+        "exit code: 0 = all as expected, 1 = something failed, 2 = bad command\n");
 }
 
-/* ------------------------------------------------------------------
- * 4. RUNNING ONE TEST
- * ------------------------------------------------------------------ */
-static int run_test(const char* cat, int number)
+static void list(void)
 {
-    const TestCase* t = &tests[number - 1];
-
-    /* Step A: reset the simulation. This MUST come first, because it
-       overwrites every variable with its default value. */
-    if (physics_init(cat, &rocket) != 0) {
-        fprintf(stderr, "physics_init failed\n");
-        return -1;
+    printf("Tests:\n");
+    for (int i = 0; i < test_count; i++) {
+        printf("  %2d  %-20s %s", i + 1, tests[i].name, tests[i].purpose);
+        if (tests[i].controller) printf(" [always %s]", tests[i].controller->name);
+        putchar('\n');
     }
-    const SimVars* v = physics_vars();
+    printf("\nControllers:\n");
+    for (int i = 0; all_controllers[i]; i++)
+        printf("  %-20s %s\n", all_controllers[i]->name, all_controllers[i]->description);
+}
 
-    /* Step B: apply this test's conditions. Angles are stored in radians. */
-    *v->misalign_pitch = t->misalign_pitch_deg * DEG_TO_RAD;
-    *v->misalign_yaw   = t->misalign_yaw_deg * DEG_TO_RAD;
-    *v->wind_x         = t->wind_x;
-    *v->wind_y         = t->wind_y;
-    *v->gimbal_lag     = t->servo_lag;
+static const Controller* find_controller(const char* name)
+{
+    for (int i = 0; all_controllers[i]; i++)
+        if (strcmp(all_controllers[i]->name, name) == 0) return all_controllers[i];
+    return NULL;
+}
 
-    /* Step C: step through the flight until apogee (30 s safety limit) */
-    double next_control = 0;
-    bool running = true;
-    while (running && *v->sim_time < 30.0) {
-        /* the controller runs less often than the physics */
-        if (t->controller_on && *v->sim_time >= next_control) {
-            example_controller(v);
-            next_control += *v->ctrl_period;     /* every 10 ms */
+/* A whole number of at least 1. Returns 0 if `text` is not one. */
+static uint32_t parse_number(const char* text)
+{
+    char* end;
+    if (text[0] < '0' || text[0] > '9') return 0;
+    unsigned long long n = strtoull(text, &end, 10);
+    return *end == '\0' && n <= UINT32_MAX ? (uint32_t)n : 0;
+}
+
+/* Marks the tests `text` refers to. False if there are none. */
+static bool select_tests(const char* text, bool selected[])
+{
+    uint32_t number = parse_number(text);
+    if (number >= 1 && number <= (uint32_t)test_count) return selected[number - 1] = true;
+
+    for (int i = 0; i < test_count; i++)            /* an exact name wins */
+        if (strcmp(tests[i].name, text) == 0) return selected[i] = true;
+
+    bool found = false;
+    for (int i = 0; i < test_count; i++)
+        if (text[0] && strstr(tests[i].name, text)) selected[i] = found = true;
+    return found;
+}
+
+static bool names_are_unique(void)
+{
+    for (int i = 0; i < test_count; i++) {
+        if (!tests[i].name || !tests[i].purpose || !tests[i].name[0]
+            || strpbrk(tests[i].name, " /")) {
+            fprintf(stderr, "tests.c: test %d needs a .purpose and a .name without spaces or /\n", i + 1);
+            return false;
         }
-        running = physics_step();                /* advances 1 ms */
+        for (int j = 0; j < i; j++)
+            if (strcmp(tests[i].name, tests[j].name) == 0) {
+                fprintf(stderr, "tests.c: two tests are called \"%s\"\n", tests[i].name);
+                return false;
+            }
     }
+    return true;
+}
 
-    /* Step D: report. A flight that never reaches apogee is a failure. */
-    bool passed = *v->apogee_reached && *v->test_passed;
-
-    printf("Test %d: %s\n", number, t->name);
-    printf("  Question     : %s\n", t->purpose);
-    printf("  Max tilt     : %.1f deg\n", *v->tilt_max * RAD_TO_DEG);
-    printf("  Apogee       : %.1f m at %.2f s\n", *v->pos_z, *v->sim_time);
-    printf("  Drift        : %.1f m\n", *v->lateral_drift);
-    printf("  At limit     : %.2f s\n", *v->time_saturated);
-    printf("  Result       : %s\n\n", passed ? "PASS" : "FAIL");
-    return passed;
+/* Fills in what the command line asks for. Returns an exit code, or -1 to go on. */
+static int parse(int argc, char** argv, RunOptions* options, bool selected[], bool* any)
+{
+    for (int i = 1; i < argc; i++) {
+        const char* a = argv[i];
+        const char* value = i + 1 < argc ? argv[i + 1] : "";
+        if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(stdout); return 0; }
+        else if (!strcmp(a, "-l") || !strcmp(a, "--list")) { list(); return 0; }
+        else if (!strcmp(a, "--log")) options->log = true;
+        else if (!strcmp(a, "-c") || !strcmp(a, "--controller")) {
+            options->controller = find_controller(value);
+            if (!options->controller) {
+                fprintf(stderr, "no controller called \"%s\"; try --list\n", value);
+                return 2;
+            }
+            i++;
+        } else if (!strcmp(a, "--seed")) {
+            options->seed = parse_number(value);
+            if (!options->seed) {
+                fprintf(stderr, "--seed needs a whole number, 1 or more\n");
+                return 2;
+            }
+            i++;
+        } else if (a[0] == '-') {
+            fprintf(stderr, "unknown option %s\n", a);
+            usage(stderr);
+            return 2;
+        } else {
+            if (!select_tests(a, selected)) {
+                fprintf(stderr, "no test matches \"%s\"; try --list\n", a);
+                return 2;
+            }
+            *any = true;
+        }
+    }
+    return -1;
 }
 
 int main(int argc, char** argv)
 {
-    int first = 1, last = NUM_TESTS;
-    if (argc > 1) {                              /* run just one test */
-        first = last = atoi(argv[1]);
-        if (first < 1 || first > NUM_TESTS) {
-            fprintf(stderr, "Choose a test from 1 to %d\n", NUM_TESTS);
-            return 1;
-        }
-    }
+    RunOptions options = {0};
+    if (!names_are_unique()) return 2;
+    bool* selected = calloc((size_t)test_count, sizeof *selected);
+    if (!selected) return 2;
+    bool any = false;
+    int code = parse(argc, argv, &options, selected, &any);
+    if (code >= 0) { free(selected); return code; }
 
-    char* cat = openCat();                       /* the shared memory */
-    if (cat == NULL) {
+    char* cat = openCat();                  /* the shared memory */
+    if (!cat || lockCat() != 0) {
         fprintf(stderr, "could not open shared memory\n");
-        return 1;
+        free(selected);
+        return 2;
     }
 
-    for (int i = first; i <= last; i++)
-        if (run_test(cat, i) < 0)
-            return 1;
-    return 0;
+    int count[3] = {0};
+    for (int i = 0; i < test_count; i++)
+        if (!any || selected[i]) {
+            count[run_test(cat, &tests[i], &options)]++;
+            fflush(stdout);
+        }
+    free(selected);
+
+    printf("\n%d passed, %d failed as expected (XFAIL), %d FAILED\n",
+           count[TEST_PASSED], count[TEST_FAILED_AS_EXPECTED], count[TEST_FAILED]);
+    printf("Reminder: rocket.c holds PLACEHOLDER numbers until you replace them with measurements.\n");
+    return count[TEST_FAILED] ? 1 : 0;
 }
