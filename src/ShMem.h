@@ -33,8 +33,17 @@ typedef struct
 
 _Static_assert(sizeof(Row) == 128, "Row must be 128 bytes");
 
+/* The shared memory is called /RDTE_SHMEM1, or whatever the environment
+   variable RDTE_CAT says (it must start with a slash). */
 char* openCat(void);
 int   closeCat(void);
+
+/* Whoever WRITES the simulation must hold this lock, or two runs would
+   overwrite each other. Waits until it is free; released when the program
+   ends. Programs that only read do not need it. Call after openCat.
+   0 on success. */
+int   lockCat(void);
+
 void* createVariableReturnPointer(const char* cat, const char* varName, TYPES type);
 void  printFirstRows(const char* cat, int num);
 void printHex(const char* cat);

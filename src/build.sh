@@ -1,6 +1,7 @@
 #!/bin/sh
+# Builds the simulator and runs every test. Same as `make test` in the top folder.
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
-gcc -std=c11 -Wall -Wextra -g sim_main.c physics.c ShMem.c -o sim -lm -lrt
-./sim
+make
+./build/sim "$@"
